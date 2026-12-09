@@ -1,36 +1,71 @@
-# Python 開発テンプレート
+# CSV・Excelデータ整形ツール v1.0.0
 
-日本語の CSV、Excel、データ集計、HTML 解析を扱う案件やポートフォリオ向けのテンプレートです。
+仕入先やECサイトから受け取った商品CSVを、確認・取り込み用の形式に整えるコマンドラインツール。列名や並び順、価格・日付の表記をそろえ、欠損・不正値・重複のある行は理由付きのExcelにまとめる。架空データを使った自主制作ポートフォリオ。
 
-## セットアップ
+## 入出力の例
 
-Python 3.12 と uv を用意し、リポジトリのルートで実行します。
+| 入力の商品番号 | 入力の商品 | 入力の価格 | 入力の登録日 |
+| --- | --- | --- | --- |
+| `00001` | ` 商品サンプル 001 ` | `1,200円` | `2025/1/5` |
+| `00002` | ` 商品サンプル 002 ` | `¥500` | `2025年2月8日` |
+
+| 出力の商品ID | 出力の商品名 | 出力の価格 | 出力の登録日 |
+| --- | --- | ---: | --- |
+| `00001` | 商品サンプル 001 | 1200 | 2025-01-05 |
+| `00002` | 商品サンプル 002 | 500 | 2025-02-08 |
+
+[入力サンプル](samples/input.csv)の処理結果は入力 **1,000件**、正常 **900件**、重複 **60件**、欠損・不正 **40件**。エラー合計は **100件**。
+
+| 生成ファイル | 内容 |
+| --- | --- |
+| [output.csv](examples/output.csv) | 正常データ。UTF-8 BOM付き |
+| [output.xlsx](examples/output.xlsx) | 正常データ。商品ID・商品名は文字列、価格は数値、登録日は日付。フィルターと見出し行の固定あり |
+| [errors.xlsx](examples/errors.xlsx) | 異常データ。入力時の値、レコード番号、区分、理由を収録 |
+| [summary.json](examples/summary.json) | 入力・正常・重複・不正・エラー合計の件数 |
+
+ExcelがCSVを直接開く際、自動で数値に変換して商品IDの先頭ゼロを落とすことがある。先頭ゼロの確認には `output.xlsx` を使う。CSVをExcelに取り込む場合は、商品ID列を文字列として指定する。
+
+## セットアップと実行
+
+Python 3.12 と uv が必要。CSVの入力にはPython標準の `csv`、正常CSVの出力にはpandas、Excelの出力にはopenpyxlを使う。Codex Cloud（Linux）で動作確認済み。macOSは対象環境。macOS・WindowsおよびMicrosoft Excel上での実機確認は未実施。
+
+リポジトリのルートで実行する。
 
 ```sh
 uv sync --locked
-uv run --locked --no-sync pytest
-uv run --locked --no-sync ruff check .
+uv run python src/converter.py \
+  --input samples/input.csv \
+  --config config.json \
+  --output-dir output
 ```
 
-Python は `.python-version` で指定し、依存関係は `pyproject.toml` と
-`uv.lock` で管理します。pytest と Ruff は開発用の依存関係です。
-初回の同期では PyPI からパッケージを取得します。テストでは一時ファイルと
-ローカルの HTML 文字列を使い、外部サイトへのリクエストは送信しません。
+出力先には新規ディレクトリか空のディレクトリを指定する。再実行時は別の出力先を指定できる。入力CSVと設定ファイルは変更されない。変換・分類が完了すると終了コードは `0`。入力パスやCSVの構造、設定、出力先に問題がある場合はエラーが表示され、終了コードは非ゼロになる。
 
-パッケージを追加するときは `uv add <package>` を使います。開発用パッケージには
-`uv add --dev <package>` を使い、変更された `pyproject.toml` と
-`uv.lock` を一緒にコミットしてください。
+```sh
+uv run python src/converter.py --help
+uv run python samples/generate_samples.py
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
 
-## 保存先
+サンプル生成コマンドは同じ1,000件を `samples/input.csv` に書き直す。
 
-| 保存先 | 内容 |
-| --- | --- |
-| GitHub | `.python-version`、`pyproject.toml`、`uv.lock`、`tests/`、`README.md`、`.gitignore` |
-| クラウド環境設定 | Install script。既定の対象は `/workspace/template-python`。別のリポジトリでは `CODEX_PROJECT_DIR` にそのルートの絶対パスを指定します。 |
-| 各作業環境 | `.venv/` とキャッシュ |
+## 設定を変更する
 
-uv のキャッシュ先は `pyproject.toml` の `[tool.uv]` で設定してあり、リポジトリ内の
-`.cache/uv` を使います。新しいワークスペースでも `UV_CACHE_DIR` の設定は不要です。
-リポジトリのルートで `uv cache dir` を実行すると、実際の保存先を確認できます。
+- `input_encoding` に入力CSVの文字コードを指定する。UTF-8は `utf-8`、UTF-8 BOM付きは `utf-8-sig`、CP932は `cp932`。
+- `column_mapping` のキーを入力CSVの列名に合わせる。たとえば入力の「商品番号」が「SKU」なら、`"商品番号": "商品ID"` を `"SKU": "商品ID"` に変える。変換後の列名は「商品ID」「商品名」「価格」「登録日」の4種類を1回ずつ指定する。
+- `output_columns` の4項目を並べ替えると、正常CSVと正常Excelの列順が変わる。
 
-`.venv/`、`.cache/`、pytest・Ruff・Python のキャッシュは Git の管理対象外です。
+## エラーの確認と再処理
+
+`errors.xlsx` の「エラー区分」で「不正」「重複」を絞り込み、「エラー理由」と元の値を照合する。ひとつの行に複数の不備がある場合は理由がまとまって表示される。「入力レコード番号」はヘッダーを1として数える。引用符内の改行は同じレコードに含め、完全な空行は数えない。
+
+たとえばサンプルのレコード902は商品ID `00001` の重複、レコード962は商品名の空欄。正常な行のうち先に現れた商品IDが残るため、同じIDの不正な行が先にあっても、後続の正常な行を取り込める。修正後は新しい出力先で処理する。
+
+## 対応範囲と制限
+
+- 入力はヘッダー付きのカンマ区切りCSVを1ファイル。引用符で囲った値にカンマや改行を含められる。Excel入力と文字コードの自動判定は対象外。
+- 商品IDは大文字・小文字を区別する。価格は0以上で15桁以内の整数。正しい桁区切り、先頭の円記号、末尾の「円」に対応する。日付の入力形式は `YYYY-MM-DD`、`YYYY/M/D`、`YYYY年M月D日`。
+- 数式として解釈される可能性がある商品ID・商品名は異常に分類する。エラーレポートの元データは文字列セルに記録する。XMLに直接書けない制御文字はXLSXのエスケープ形式で保存する。読み取りツールによってはエスケープ表記がそのまま表示される。
+- Excelのセルに収まらない文字列がある場合は、途中までのファイルを公開する前に処理を終了する。
