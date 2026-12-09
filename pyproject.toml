@@ -1,0 +1,22 @@
+[project]
+name = "template-python"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "beautifulsoup4",
+    "openpyxl",
+    "pandas",
+    "requests",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+cache-dir = ".cache/uv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
