@@ -1,4 +1,5 @@
 import csv
+import errno
 import json
 import subprocess
 import sys
@@ -302,3 +303,136 @@ def test_control_characters_and_all_invalid_output(tmp_path):
     assert cell.data_type == "s"
     assert cell.value == "_x0000_本文_x005F_x0041_"
     workbook.close()
+
+
+def test_excel_preserves_mixed_line_endings_and_literal_escapes(tmp_path):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output"
+    name = 'A\rB\r\nC\nD & < > " &#13; _x000D_'
+    write_input(
+        source, [["001", name, "100", "2025-01-01"], ["002", name, "-1", "2025-01-01"]]
+    )
+    result = run(source, CONFIG, output)
+    assert result.returncode == 0, result.stderr
+    assert read_csv(output / "output.csv")[1][1] == name
+
+    # リテラルのOOXMLエスケープは、Excel向けの既存の表現を維持する。
+    expected = name.replace("_x000D_", "_x005F_x000D_")
+    for filename in ("output.xlsx", "errors.xlsx"):
+        workbook = load_workbook(output / filename)
+        cells = workbook.active[2]
+        assert cells[1].value == expected
+        assert cells[1].data_type == "s"
+        if filename == "output.xlsx":
+            assert [cell.data_type for cell in cells] == ["s", "s", "n", "d"]
+            assert cells[2].value == 100
+            assert cells[3].value == date(2025, 1, 1)
+            assert cells[3].number_format == "yyyy-mm-dd"
+        workbook.close()
+
+
+def test_fullwidth_formula_prefixes_are_rejected_in_both_text_columns(tmp_path):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output"
+    rows = [["001", "内側の＝記号", "100", "2025-01-01"]]
+    for index, prefix in enumerate("＝＋－＠", 2):
+        raw = f"　{prefix}1＋1 "
+        rows.extend(
+            [[raw, "商品", "100", "2025-01-01"], [str(index), raw, "100", "2025-01-01"]]
+        )
+    write_input(source, rows)
+    result = run(source, CONFIG, output)
+    assert result.returncode == 0, result.stderr
+    assert read_csv(output / "output.csv") == [list(COLUMNS), rows[0]]
+    assert read_summary(output)["invalid_rows"] == 8
+    workbook = load_workbook(output / "errors.xlsx")
+    for cells, raw in zip(list(workbook.active.rows)[1:], rows[1:], strict=True):
+        assert [cell.value for cell in cells[:4]] == raw
+        assert [cell.data_type for cell in cells[:4]] == ["s"] * 4
+    workbook.close()
+
+
+@pytest.mark.parametrize("column_count", [16_384, 16_385])
+def test_excel_column_limit_includes_error_metadata(tmp_path, column_count):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output"
+    header = HEADER + [f"追加列{i}" for i in range(column_count - len(HEADER) - 3)]
+    write_input(source, [], header=header)
+    result = run(source, CONFIG, output)
+    if column_count == 16_384:
+        assert result.returncode == 0, result.stderr
+        workbook = load_workbook(output / "errors.xlsx", read_only=True)
+        assert workbook.active.max_column == 16_384
+        assert workbook.active["XFD1"].value == "エラー理由"
+        workbook.close()
+    else:
+        assert result.returncode != 0
+        assert "16384" in result.stderr and "16385" in result.stderr
+        assert not result.stdout
+        assert not output.exists() or not list(output.iterdir())
+
+
+@pytest.mark.parametrize(
+    "failure", ["io", "before_link", "after_link", "collision", "unsupported"]
+)
+def test_publication_failure_rolls_back_only_own_files(
+    tmp_path, monkeypatch, capsys, failure
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from src import converter
+
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output"
+    write_input(source, [["001", "商品", "100", "2025-01-01"]])
+    originals = source.read_bytes(), CONFIG.read_bytes()
+    original_link = converter.os.link
+    calls = []
+
+    def fail_second_link(staged, target):
+        calls.append(target)
+        if len(calls) == 1:
+            return original_link(staged, target)
+        if failure == "collision":
+            target.write_text("別の処理のファイル", encoding="utf-8")
+            return original_link(staged, target)
+        if failure == "io":
+            raise OSError(errno.EIO, "I/O failure")
+        if failure == "unsupported":
+            raise OSError(errno.EOPNOTSUPP, "operation not supported")
+        if failure == "after_link":
+            original_link(staged, target)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(converter.os, "link", fail_second_link)
+    if failure in {"before_link", "after_link"}:
+        with pytest.raises(KeyboardInterrupt):
+            converter.convert(source, CONFIG, output)
+    else:
+        assert (
+            converter.main(
+                [
+                    "--input",
+                    str(source),
+                    "--config",
+                    str(CONFIG),
+                    "--output-dir",
+                    str(output),
+                ]
+            )
+            == 1
+        )
+        captured = capsys.readouterr()
+        assert not captured.out
+        if failure == "unsupported":
+            assert "ハードリンク" in captured.err and "別の出力先" in captured.err
+        else:
+            assert "ハードリンク" not in captured.err
+        if failure == "io":
+            assert "I/O failure" in captured.err
+    assert len(calls) == 2
+    if failure == "collision":
+        assert list(output.iterdir()) == [calls[-1]]
+        assert calls[-1].read_text(encoding="utf-8") == "別の処理のファイル"
+    else:
+        assert not list(output.iterdir())
+    assert (source.read_bytes(), CONFIG.read_bytes()) == originals

@@ -2,16 +2,19 @@
 
 import argparse
 import csv
+import errno
 import json
 import os
 import re
 import sys
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import TextIO
 from unicodedata import category
+from zipfile import ZipFile
 
 import pandas as pd
 from openpyxl import Workbook
@@ -19,6 +22,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 VERSION = "1.0.0"
+EXCEL_MAX_COLUMNS = 16_384
 COLUMNS = ("商品ID", "商品名", "価格", "登録日")
 ERROR_COLUMNS = ("入力レコード番号", "エラー区分", "エラー理由")
 ENCODINGS = ("utf-8", "utf-8-sig", "cp932")
@@ -144,7 +148,7 @@ def normalize_row(
                 # stripで消える先頭制御文字も検出する。通常の空白は許容する。
                 prefix = original[: original.find(value)]
                 if (
-                    value[0] in "=+-@"
+                    value[0] in "=+-@＝＋－＠"
                     or category(value[0]) in {"Cc", "Cf"}
                     or any(category(char) == "Cc" for char in prefix)
                     or XML_INVALID.search(value)
@@ -218,9 +222,15 @@ def excel_text(value: str, title: str, row: int) -> str:
 def write_excel(
     path: Path, title: str, headers: Sequence[str], rows: Iterable[Sequence[CellValue]]
 ) -> None:
+    if len(headers) > EXCEL_MAX_COLUMNS:
+        raise ValueError(
+            f"{title}の列数 {len(headers)} がExcelの上限 {EXCEL_MAX_COLUMNS} を超えている"
+        )
+
     workbook = Workbook(iso_dates=True)
     sheet = workbook.active
     sheet.title = title
+    has_cr = any("\r" in value for value in headers)
     for column, value in enumerate(headers, start=1):
         cell = sheet.cell(1, column, excel_text(value, title, 1))
         cell.data_type = "s"
@@ -229,6 +239,7 @@ def write_excel(
     for row_number, row in enumerate(rows, start=2):
         for column, value in enumerate(row, start=1):
             if isinstance(value, str):
+                has_cr |= "\r" in value
                 value = excel_text(value, title, row_number)
             cell = sheet.cell(row_number, column, value)
             if isinstance(value, str):
@@ -240,7 +251,20 @@ def write_excel(
         sheet.column_dimensions[get_column_letter(column)].width = width
     sheet.auto_filter.ref = sheet.dimensions
     sheet.freeze_panes = "A2"
-    workbook.save(path)
+    if not has_cr:
+        workbook.save(path)
+        return
+
+    # et_xmlfileは本文にCRをそのまま書く。文字参照にするとXMLの改行正規化を避けられる。
+    # 参照に変えるのは生のCRのみ。既にエスケープされた文字列やLFはそのまま残す。
+    with TemporaryFile(dir=path.parent) as raw:
+        workbook.save(raw)
+        with ZipFile(raw) as original, ZipFile(path, "w") as fixed:
+            for entry in original.infolist():
+                data = original.read(entry)
+                if entry.filename == "xl/worksheets/sheet1.xml":
+                    data = data.replace(b"\r", b"&#13;")
+                fixed.writestr(entry, data)
 
 
 def error_headers(header: list[str]) -> list[str]:
@@ -287,16 +311,29 @@ def convert(input_path: Path, config_path: Path, output_dir: Path) -> dict[str, 
 
         if any(entry.name != temporary.name for entry in output_dir.iterdir()):
             raise ValueError(f"処理中に出力先の内容が変わった: {output_dir}")
-        published = []
+        attempted = []
+        complete = False
         try:
             for source in sorted(temporary.iterdir()):
                 target = output_dir / source.name
+                # os.linkが成功した直後に中断される場合も、この組を確認する。
+                attempted.append((source, target))
                 os.link(source, target)
-                published.append(target)
-        except OSError:
-            for target in published:
-                target.unlink()
+            complete = True
+        except OSError as error:
+            if error.errno in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                raise ValueError(
+                    f"出力先 {output_dir} ではハードリンクを使用できない。"
+                    "ハードリンク対応の別の出力先を指定して再実行してほしい"
+                ) from error
             raise
+        finally:
+            if not complete:
+                for source, target in attempted:
+                    # 別の処理が先に作ったファイルやシンボリックリンクは削除しない。
+                    with suppress(FileNotFoundError):
+                        if os.path.samestat(source.stat(), target.lstat()):
+                            target.unlink()
     return summary
 
 
