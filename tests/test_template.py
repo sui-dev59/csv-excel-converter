@@ -10,7 +10,9 @@ from pandas.testing import assert_frame_equal
 
 @pytest.fixture
 def sales():
-    return pd.DataFrame({"商品": ["りんご", "みかん", "りんご"], "売上": [120, 80, 150]})
+    return pd.DataFrame(
+        {"商品": ["りんご", "みかん", "りんご"], "売上": [120, 80, 150]}
+    )
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp932"])

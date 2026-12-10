@@ -1,0 +1,7 @@
+{
+  "input_rows": 1000,
+  "success_rows": 900,
+  "duplicate_rows": 60,
+  "invalid_rows": 40,
+  "error_rows": 100
+}
