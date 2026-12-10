@@ -47,10 +47,10 @@ CSVをExcelで直接開くと、商品IDが自動で数値に変換され、先�
 
 ## 品質・検証結果
 
-- Codex Cloud（Linux）で自動テスト35件、Ruffのコードチェックとフォーマットチェックに成功。
+- Codex Cloud（Linux）とCodex Local（macOS）の両環境で、自動テスト35件、Ruffのコードチェックとフォーマットチェックに成功。
 - 独立したコードレビューを受け、対象の指摘5件を修正して再レビューを完了。
 - 1,000件のサンプルを変換し、生成したCSV・Excel・JSONを読み戻して、件数やセルの値・型を検証。
-- macOS上のMicrosoft Excelで生成ファイルを目視確認。macOSでの自動テスト結果は未確認。Windows版Microsoft Excelは未検証。
+- macOS上のMicrosoft Excelで生成ファイルを目視確認。Windows版Microsoft Excelは未検証。
 
 ## 自主制作について
 
